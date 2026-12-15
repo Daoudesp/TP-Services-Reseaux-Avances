@@ -1,0 +1,34 @@
+groupes:
+  - glsi
+  - direction
+
+utilisateurs:
+  bouki:
+    groupes:
+      - glsi
+  toto:
+    groupes:
+      - glsi
+  dg:
+    groupes:
+      - glsi
+      - direction
+
+partages:
+  projets:
+    groupe: glsi
+    droits:
+      bouki: lecture_ecriture
+      toto: lecture_ecriture
+      dg: lecture_ecriture
+
+  direction:
+    groupe: direction
+    droits:
+      dg: lecture_ecriture
+      bouki: aucun
+      toto: aucun
+
+  homes:
+    droits:
+      chaque_utilisateur: acces_a_son_propre_dossier

@@ -1,146 +1,103 @@
-# TP SMARTTECH – Intégration des services réseau et partage de fichiers
+# TP SMARTTECH : services réseau intégrés autour du partage SMB/Samba
 
-## 1. Présentation du projet
+Infrastructure de la PME fictive **SMARTTECH** (domaine `glsi.lan`) : DHCP, DNS, SSH, RDP, noVNC et partage de fichiers SMB/Samba, avec automatisation et tests.
 
-Ce projet consiste à intégrer les services réseau DHCP, DNS, SSH, RDP et VNC/noVNC autour d'un service de partage de fichiers SMB/Samba pour la PME SMARTTECH.
+## Architecture
+             Internet (box)
+                  |
+             [enp0s8 pont]
+    +-------------+--------------+
+    |        srv  192.168.56.10  |
+    | Kea, BIND, SSH, xrdp,      |
+    | noVNC, Samba               |
+    +-------------+--------------+
+             [enp0s3]
+                  |
+     réseau isolé 192.168.56.0/24
+      (Kea = seul serveur DHCP)
+      /                         \
+PC-WIN 192.168.56.1 cli-linux 192.168.56.50
+Windows 11, partage client Linux, tests
+Direction (SMB) automatisés
 
-Le domaine utilisé est `glsi.lan`.
+| Machine   | Rôle                                        | Adresse                 |
+|-----------|---------------------------------------------|-------------------------|
+| srv       | Kea, BIND, SSH, xrdp, noVNC, Samba          | 192.168.56.10 (fixe)    |
+| PC-WIN    | Partage Windows `Direction`, client         | 192.168.56.1 (fixe)     |
+| cli-linux | Client, montage permanent, tests            | 192.168.56.50 (Kea)     |
 
-Les objectifs sont :
-- Assurer la communication entre les machines Windows et Linux.
-- Configurer les partages de fichiers.
-- Gérer les droits d'accès des utilisateurs.
-- Sécuriser les communications.
-- Automatiser la configuration avec des scripts.
-- Vérifier le fonctionnement avec des tests.
+Alias DNS : `fichiers.glsi.lan` et `bureau.glsi.lan` pointent vers `srv`.
+Pool DHCP : 192.168.56.100 à 192.168.56.200.
 
-## 2. Architecture réseau
+**Adaptation de l'énoncé :** les trois machines sont des VM VirtualBox sur un Mac. Le réseau « hôte uniquement » de VirtualBox impose son propre DHCP, qui entrait en conflit avec Kea. Un **réseau interne VirtualBox** isolé, en 192.168.56.0/24, le remplace. Kea n'écoute que sur `enp0s3`, jamais sur la carte en pont.
 
-Le réseau utilise un réseau interne VirtualBox de type hôte uniquement.
+## Matrice des droits
 
-| Machine | Adresse IP | Rôle |
-|---|---|---|
-| srv | 192.168.56.10 | Serveur Linux |
-| PC-WIN | 192.168.56.1 | Client Windows 11 |
-| cli-linux | 192.168.56.50 | Client Linux |
+Source de vérité : `spec/matrice-droits.yaml`.
 
-- Domaine DNS : `glsi.lan`
-- Serveur DNS : `192.168.56.10`
-- Réseau interne : `192.168.56.0/24`
+| Utilisateur | Groupes         | projets | direction | homes          |
+|-------------|-----------------|---------|-----------|----------------|
+| bouki       | glsi            | lecture/écriture | aucun | son dossier |
+| toto        | glsi            | lecture/écriture | aucun | son dossier |
+| dg          | glsi, direction | lecture/écriture | lecture/écriture | son dossier |
 
-Le serveur `srv` possède également une interface réseau en pont pour accéder à Internet. Le service Kea DHCP fonctionne uniquement sur le réseau interne.
+## Contenu du dépôt
+config/ kea, dns (named.conf.*, zones), samba (smb.conf), ssh (sshd)
+spec/ matrice-droits.yaml
+scripts/ configurer-samba.py (utilisateurs, groupes, comptes Samba, dossiers)
+          configurer-partage.ps1 (partage Windows Direction)
+          restaurer-PC.ps1 (remise en état de PC-WIN)
+tests/ test-reseau.sh (point d'entrée)
+          tests_matrice.py (tests générés depuis le YAML)
+          tests_complements.sh (DHCP, DNS inverse, ports, chiffrement)
+docs/ preuves et captures
 
-## 3. Services réseau
+## Sécurité
 
-### DHCP – Kea
-- Réservation de l'adresse `192.168.56.50` pour `cli-linux`.
-- Distribution du serveur DNS `192.168.56.10`.
-- Distribution du domaine `glsi.lan`.
+- Samba : SMB3 minimum, signature obligatoire, aucun accès invité, écoute limitée à `192.168.56.10`.
+- Partage `direction` : chiffrement exigé (`server smb encrypt = required`).
+- Windows : SMBv1 désactivé, signature requise, chiffrement exigé sur `Direction`, profil réseau Private, droits NTFS limités au groupe `Direction`.
+- SSH : clés uniquement, mots de passe et root interdits.
+- Montage permanent sur cli-linux par `pc-win.glsi.lan`, SMB 3.1.1 chiffré (`seal`), identifiants dans un fichier root en `600` hors dépôt.
+- **Aucun mot de passe dans le dépôt.** Les tests lisent `~/.smb-tests` (format `utilisateur:motdepasse`, droits `600`, hors dépôt).
 
-### DNS – BIND9
-Configuration des enregistrements directs et inverses pour :
-- `srv.glsi.lan`
-- `pc-win.glsi.lan`
-- `cli-linux.glsi.lan`
+## Utilisation
 
-Alias configurés :
-- `fichiers.glsi.lan`
-- `bureau.glsi.lan`
+### Appliquer la matrice (srv)
+```bash
+sudo python3 scripts/configurer-samba.py spec/matrice-droits.yaml
+```
+Le script est relançable : il crée ou met à jour sans erreur ni doublon.
+*(Vérifie les arguments réels avec `python3 scripts/configurer-samba.py --help`.)*
 
-### SSH
-- Connexion par clé SSH.
-- Authentification par mot de passe désactivée sur le serveur.
+### Partage Windows (PC-WIN, PowerShell administrateur)
+```powershell
+C:\Scripts\configurer-partage.ps1
+```
 
-### RDP et VNC/noVNC
-Les services d'accès distant sont accessibles à travers le nom `bureau.glsi.lan`.
+### Lancer les tests (cli-linux)
+```bash
+bash ~/TP-SMARTTECH/tests/test-reseau.sh
+```
+Une seule commande vérifie : adresse, DNS et domaine reçus par DHCP, résolutions directes, inverses et alias, SSH par clé, ports 22, 445, 3389 et 6080, chaque ligne de la matrice (lecture, écriture, refus `ACCESS_DENIED`, homes), refus de l'accès invité et chiffrement de `direction`.
 
-### Résolution DNS sous Windows
-Une règle NRPT a été configurée pour diriger les requêtes du domaine `glsi.lan` vers le serveur DNS `192.168.56.10`.
+### Ajouter un utilisateur (démonstration)
+1. Ajouter l'utilisateur et ses droits dans `spec/matrice-droits.yaml`.
+2. Relancer `configurer-samba.py` sur srv.
+3. Sur cli-linux, ajouter sa ligne `nom:motdepasse` dans `~/.smb-tests`, copier le YAML à jour, puis relancer les tests.
 
-## 4. Partage de fichiers
+### Remise en état de PC-WIN (fin de TP uniquement)
+```powershell
+C:\Scripts\restaurer-PC.ps1
+```
+Supprime le partage, la règle NRPT, les règles de pare-feu de partage, `dg`, le groupe `Direction`, `C:\Partages` et l'IP fixe de la carte du TP.
 
-### Windows vers Linux
+## Preuve du chiffrement
 
-Un partage Windows nommé `Direction` est configuré sur `PC-WIN`.
+Capture `tcpdump` avant/après : voir `docs/`. Le serveur exige le chiffrement (`testparm` : `server smb encrypt = required`) ; un client SMB3 le négocie automatiquement, ce que confirme le test [8].
 
-- Dossier partagé : `C:\Partages\Direction`
-- Groupe local : `Direction`
-- Utilisateur : `dg`
-- Droits de partage et permissions NTFS configurés.
-- SMBv1 désactivé.
+## Limites connues
 
-Le partage est monté de façon permanente depuis `cli-linux` avec CIFS et un fichier d'identifiants protégé.
-
-### Linux vers Windows
-
-Le serveur `srv` utilise Samba avec trois partages :
-- `projets`
-- `direction`
-- `homes`
-
-## 5. Matrice des droits
-
-| Utilisateur | Groupe(s) | projets | direction | homes |
-|---|---|---|---|---|
-| bouki | glsi | Lecture/écriture | Aucun accès | Dossier personnel |
-| toto | glsi | Lecture/écriture | Aucun accès | Dossier personnel |
-| dg | glsi, direction | Lecture/écriture | Lecture/écriture | Dossier personnel |
-
-La matrice est définie dans `spec/matrice-droits.yaml`.
-
-## 6. Sécurité Samba
-
-Les paramètres de sécurité appliqués sont :
-- SMB3 minimum.
-- Signature SMB obligatoire.
-- Chiffrement obligatoire sur le partage `direction`.
-- Accès invité interdit.
-- Samba limité au réseau interne.
-
-Une capture réseau avec `tcpdump` a permis de vérifier le chiffrement des échanges sur le partage `direction`.
-
-## 7. Automatisation
-
-Les fichiers principaux sont :
-
-| Fichier | Fonction |
-|---|---|
-| `spec/matrice-droits.yaml` | Définition des utilisateurs, groupes et droits |
-| `scripts/configurer-samba.py` | Automatisation de la configuration Samba |
-| `config/kea/kea-dhcp4.conf` | Configuration DHCP |
-| `config/dns/named.conf.local` | Déclaration des zones DNS |
-| `config/dns/db.glsi.lan` | Zone DNS directe |
-| `config/dns/db.56` | Zone DNS inverse |
-| `config/samba/smb.conf` | Configuration Samba |
-| `config/ssh/sshd_config` | Configuration SSH |
-
-Un script PowerShell configure le partage Windows. Un autre script permet de supprimer le partage lors de la restauration.
-
-## 8. Tests réalisés
-
-Les vérifications effectuées comprennent :
-- Attribution de l'adresse IP par DHCP.
-- Distribution du DNS et du domaine.
-- Résolution DNS des machines.
-- Connexion SSH par clé.
-- Vérification des ports réseau.
-- Accès aux partages Samba.
-- Vérification des droits des utilisateurs.
-- Refus de l'accès invité.
-- Vérification du chiffrement du partage `direction`.
-- Accès au partage Linux depuis Windows.
-- Accès au service distant via `bureau.glsi.lan`.
-
-Un script de tests est disponible dans le dossier `tests` sur la machine cliente Linux.
-
-## 9. Versionnement Git
-
-Le projet utilise Git pour versionner les scripts, les spécifications et les fichiers de configuration.
-
-Les mots de passe et les fichiers contenant des identifiants confidentiels ne doivent pas être ajoutés au dépôt.
-
-## 10. Conclusion
-
-Ce projet permet de mettre en place un environnement réseau intégré pour SMARTTECH, avec des services DHCP, DNS, SSH et des partages de fichiers entre Windows et Linux.
-
-La gestion des droits, la sécurisation des communications et l'automatisation facilitent l'administration du réseau.
+- Les tests SMB passent par l'adresse IP de srv : `smbclient` échoue avec le nom `srv.glsi.lan` (cause non élucidée). Le montage permanent, lui, utilise bien `pc-win.glsi.lan`.
+- Au démarrage, Kea, BIND et Samba peuvent démarrer avant `enp0s3` : vérifier `systemctl is-active kea-dhcp4-server named smbd` et relancer si besoin.
+- xrdp lance XFCE (`~/.xsession`) ; ne pas ouvrir de session graphique locale de `vboxuser` sur srv avant le RDP.
